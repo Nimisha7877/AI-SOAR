@@ -2,14 +2,20 @@
 
 The engine is the SOAR's decision desk. Given a :class:`PredictionResponse` it:
 
-1. Creates an :class:`Incident` (benign flows create NOTHING - they are logged
-   by the API and dropped, like a real SOC ignores 90% of traffic).
-2. Looks up the family's declarative playbook.
+1. Creates an :class:`Incident` for every malicious flow AND for every flow the
+   predictor parked in ``unknown_queue`` (unfamiliar or unscorable traffic, family
+   ``UNKNOWN``). Plain benign flows create NOTHING - they are logged by the API
+   and dropped, like a real SOC ignores 90% of traffic. A flow sent to a human
+   must never vanish: an "unknown_queue" nobody can see is a black hole.
+2. Looks up the family's declarative playbook (``UNKNOWN`` gets the fallback:
+   ticket + notify, held for a human).
 3. Applies TWO approval gates:
    - if the predictor's decision was ``human_approval`` or ``unknown_queue``,
      the WHOLE playbook is held: nothing executes until a human approves;
-   - inside an ``auto_response`` incident, steps flagged destructive AND listed
-     in ``settings.response.require_approval_for`` are still held individually.
+   - inside an ``auto_response`` incident, EVERY step flagged ``destructive`` is
+     still held individually, whatever ``settings.response.require_approval_for``
+     says (that list can only add more held actions). The flag lives next to the
+     step, so a config typo can no longer silently disarm a gate.
    Automation therefore never performs a destructive act alone - which is the
    entire point of the leakage-audit-derived allowlist.
 4. Executes the rest through the configured backend (simulated by default) and
@@ -26,7 +32,7 @@ import uuid
 from typing import Optional
 
 from ai_soar.config import get_settings
-from ai_soar.data.schema import BENIGN_LABEL
+from ai_soar.data.schema import BENIGN_LABEL, UNKNOWN_LABEL
 from ai_soar.inference.schemas import PredictionResponse
 from ai_soar.response.actuators.simulated import ResponseBackend, get_backend
 from ai_soar.response.backends.incident_store import IncidentStore
@@ -129,6 +135,7 @@ SEVERITY_BY_FAMILY: dict[str, Severity] = {
     "WebAttack": Severity.HIGH,
     "Botnet": Severity.CRITICAL,
     "Infiltration": Severity.CRITICAL,
+    UNKNOWN_LABEL: Severity.MEDIUM,
     BENIGN_LABEL: Severity.LOW,
 }
 
@@ -151,6 +158,25 @@ class ResponseEngine:
             require_approval_for if require_approval_for is not None
             else settings.response.require_approval_for
         )
+        self._warn_on_unknown_approval_names()
+
+    def _warn_on_unknown_approval_names(self) -> None:
+        """A name in require_approval_for that matches no playbook action is a typo.
+
+        This is how a destructive action once bypassed its gate: the config said
+        ``firewall_block`` while the playbook said ``firewall_block_source``.
+        Destructive steps are now held by their own flag, so a typo is no longer
+        dangerous - but it is still wrong, so it is reported at startup.
+        """
+        known = {s.action for steps in PLAYBOOKS.values() for s in steps}
+        known |= {s.action for s in FALLBACK_PLAYBOOK}
+        unknown = sorted(set(self.require_approval) - known)
+        if unknown:
+            log.warning(
+                "require_approval_for names no playbook action (typo?): %s. Known actions: %s",
+                unknown,
+                sorted(known),
+            )
 
     # -- ids & state ---------------------------------------------------------
     @staticmethod
@@ -187,15 +213,20 @@ class ResponseEngine:
         prediction: PredictionResponse,
         ground_truth: Optional[str] = None,
     ) -> Optional[Incident]:
-        """Create + process an incident. Returns None for benign flows.
+        """Create + process an incident. Returns None only for plain benign flows.
+
+        A non-malicious prediction that the predictor parked in ``unknown_queue``
+        (non-finite input, or unfamiliar traffic the gate cannot vouch for) still
+        raises an ``UNKNOWN`` incident, so a human actually sees it.
 
         ``ground_truth`` is ONLY for offline demo/replay modes (the dashboard's
         TP/FP triangle). Live traffic never carries it.
         """
-        if not prediction.is_malicious:
+        needs_human_look = (not prediction.is_malicious) and prediction.decision == "unknown_queue"
+        if not prediction.is_malicious and not needs_human_look:
             return None
 
-        family = prediction.family
+        family = prediction.family if prediction.is_malicious else UNKNOWN_LABEL
         steps = PLAYBOOKS.get(family, FALLBACK_PLAYBOOK)
         incident = Incident(
             incident_id=self._new_id(),
@@ -210,7 +241,9 @@ class ResponseEngine:
             model_version=prediction.model_version,
             ground_truth=ground_truth,
         )
-        if family not in PLAYBOOKS:
+        if family == UNKNOWN_LABEL:
+            incident.add_note("unfamiliar or unscorable traffic: a human must decide what this is")
+        elif family not in PLAYBOOKS:
             incident.add_note(f"no playbook for family '{family}'; fallback playbook used")
 
         # Gate 1: the predictor's own decision holds the whole playbook.
@@ -224,11 +257,13 @@ class ResponseEngine:
             log.info("incident %s (%s) held for human approval", incident.incident_id, family)
             return incident
 
-        # Gate 2: per-action approval for destructive steps inside auto_response.
+        # Gate 2: per-action approval inside auto_response. EVERY destructive step is
+        # held (the flag, not the config list, is the authority); the config list may
+        # additionally hold non-destructive actions an operator wants reviewed.
         pending = False
         executed = False
         for step in steps:
-            if step.destructive and step.action in self.require_approval:
+            if step.destructive or step.action in self.require_approval:
                 incident.actions.append(
                     ActionResult(
                         action=step.action,

@@ -147,7 +147,19 @@ autonomy.
   duplicated column, four extra identity columns, a different label vocabulary) required **zero
   changes to the inference path**: models, predictor, response engine, explainer and dashboard were
   untouched. The adapter converts 2018 flows into the 2017 canonical shape at the door.
-- **Two human approval gates** for destructive actions; every approval is event-sourced with actor id.
+- **Two human approval gates** — a held decision (`human_approval` / `unknown_queue`) holds the whole
+  playbook, and inside `auto_response` *every* playbook step flagged destructive
+  (`host_isolation`, `firewall_block_source`, `null_route_target`, `waf_block`) is still held for a
+  human, whatever the config list says. Approvals are event-sourced; the approver id is
+  self-asserted until API authentication exists (see Future scope).
+- **Novelty guard (optional, `scripts/train_novelty.py`)** — an IsolationForest fitted on the
+  training traffic. Traffic unlike anything it has seen is never auto-responded: it goes to
+  `unknown_queue` with the unfamiliar features named, and extremely unfamiliar traffic goes to a
+  human even when the binary gate says benign. `/health` reports `novelty_guard_loaded`; without
+  the artefact the protection is off. Its flag rates per family are measured, not assumed
+  (`artifacts/reports/novelty_report.json`).
+- **Nothing sent to a human disappears** — any flow routed to `unknown_queue`, including flows with
+  inf/NaN features, becomes a visible `UNKNOWN` incident.
 - **Append-only audit trail** (JSONL) — incidents, actions, approvals, dismissals, notes.
 - **Grounded LLM explanations** — retrieval-augmented, citations per explanation, MITRE ids;
   deterministic template fallback so explanation never blocks or crashes the pipeline.
@@ -266,6 +278,9 @@ stratified-split artifact, and the realistic figure is tier D's **0.0374 %**.
 - **DDoS is blind cross-environment** — 0 of 805,945 flows, and DDoS is the family the hardened
   evidence had automated *most* confidently (F1 0.999). An allowlist derived from same-distribution
   evidence does not transfer between capture environments.
+- **Tier D figures predate the novelty guard and the always-hold-destructive rule.** They describe
+  the system as it was when evaluated. Train the guard (`scripts/train_novelty.py --external`) and
+  re-run `eval_cross_dataset.py` to see what changes; no tier-D number has been claimed for the guard yet.
 - **The confidence floor is not a novelty detector** — only 63 of 10,749,490 flows reached
   `unknown_queue`. An unseen-family attack is classified into a *known* family at ~1.0 confidence,
   so containment comes from the human-approval route and per-family allowlisting, not from the gate.
@@ -375,6 +390,7 @@ committed, so **no dataset download and no retraining** are needed. Docker works
 `docker build -t ai-soar:latest .` → `docker run --rm -p 8000:8000 ai-soar:latest`.
 
 ```powershell
+venv\Scripts\python.exe scripts\train_novelty.py --external                          # novelty guard (needs splits)
 venv\Scripts\python.exe scripts\serve_api.py                                        # API + /docs
 venv\Scripts\python.exe scripts\demo_response.py --rows 2000 --fresh --auto-approve  # incidents
 venv\Scripts\python.exe scripts\explain_incidents.py --family DDoS --limit 1         # LLM explain
@@ -401,9 +417,10 @@ committed): `verify_cicids2018.py --full` → `build_dataset2018.py` → `diagno
    per-family automation allowlist from **cross-dataset** evidence instead of same-distribution
    evidence. Adding the 01-03 and 02-03-2018 captures would also restore PortScan / Botnet /
    Infiltration coverage, which tier D could not score at all.
-2. **Open-set / novelty detection** — autoencoder or energy-based scoring so genuinely new attacks
-   are labelled `UNKNOWN` instead of being forced into a known family. Tier D showed the confidence
-   floor cannot do this job: 63 of 10.75 M flows reached the unknown queue.
+2. **Open-set / novelty detection** — a first version (IsolationForest guard) is implemented and
+   unit-tested but **not yet measured on real data**: run `train_novelty.py --external`, read the
+   per-family flag rates, then compare against an autoencoder or energy-based score. Tier D showed the
+   confidence floor cannot do this job on its own: 63 of 10.75 M flows reached the unknown queue.
 3. **Drift monitoring + scheduled retraining** — feature-distribution alarms (the tier-D diagnostic
    already computes per-feature shift statistics, so it is the natural probe), model registry with
    versioned rollback, champion/challenger evaluation.

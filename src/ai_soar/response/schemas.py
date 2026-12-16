@@ -69,7 +69,10 @@ class PlaybookStep(BaseModel):
     action: str
     destructive: bool = Field(
         default=False,
-        description="destructive steps obey settings.response.require_approval_for",
+        description=(
+            "destructive steps ALWAYS wait for a human, whatever the config says; "
+            "settings.response.require_approval_for can only add more held actions"
+        ),
     )
     rationale: str = Field(default="", description="why this step exists for this family")
 

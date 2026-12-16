@@ -93,8 +93,16 @@ class ResponseConfig(BaseModel):
     """``simulated`` for demos, ``live`` when real infrastructure exists."""
 
     backend: str = "simulated"
+    # Destructive playbook steps are held by the engine regardless of this list
+    # (see ResponseEngine.handle). The list names every one of them anyway so the
+    # config is a truthful description of policy, and a test keeps it that way.
     require_approval_for: list[str] = Field(
-        default_factory=lambda: ["host_isolation", "firewall_block"]
+        default_factory=lambda: [
+            "host_isolation",
+            "firewall_block_source",
+            "null_route_target",
+            "waf_block",
+        ]
     )
 
 
