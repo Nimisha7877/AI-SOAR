@@ -15,6 +15,9 @@ import pandas as pd
 
 LABEL_COLUMN = "Label"
 BENIGN_LABEL = "BENIGN"
+#: Not a trained class: the system could not (or should not) name this traffic.
+#: Used for flows routed to a human because they are unfamiliar or unscorable.
+UNKNOWN_LABEL = "UNKNOWN"
 
 # raw (stripped) name -> canonical name, for mirror-specific typos
 COLUMN_ALIASES: dict[str, str] = {

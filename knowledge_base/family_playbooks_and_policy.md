@@ -14,13 +14,26 @@ cannot admit uncertainty is a liability in a SOC.
   burst-hardened leakage audit, not from vendor defaults:
   BruteForce 0.999, DDoS 0.999, DoS 0.985, PortScan 0.980 -> automation allowed.
   WebAttack 0.790, Botnet 0.000, Infiltration 0.034 -> human approval required.
-- Destructive actions (`host_isolation`, `firewall_block_source`) always wait
-  for a human approver, even inside an auto_response incident
-  (`settings.response.require_approval_for`).
+- Every destructive action (`host_isolation`, `firewall_block_source`,
+  `null_route_target`, `waf_block`) always waits for a human approver, even
+  inside an auto_response incident. The engine holds any playbook step flagged
+  destructive; `settings.response.require_approval_for` can only add more.
+  Non-destructive steps (rate limiting, tickets, notifications) run
+  automatically.
 - Known systemic limitation: a closed-set classifier cannot say "unknown".
   The temporal evaluation showed never-seen families being forced into known
   classes at ~1.0 confidence. Low-confidence and weakly-measured families are
-  therefore routed to humans; novelty detection is future work.
+  therefore routed to humans.
+- Novelty guard (optional artefact, `novelty_iforest.joblib`): an unsupervised
+  IsolationForest fitted on the training traffic. When it is loaded, traffic
+  that looks unlike anything in training is never auto-responded: it goes to
+  the unknown queue with the unfamiliar features named. Extremely unfamiliar
+  traffic goes to a human even if the binary gate calls it benign. When the
+  artefact is absent this protection is inactive, and /health says so. Its
+  coverage and false-alarm rate are measured by `scripts/train_novelty.py`,
+  not assumed.
+- Anything sent to the unknown queue always becomes a visible incident
+  (family UNKNOWN), including flows with non-finite (inf/NaN) features.
 - Metric hygiene: stratified-split scores are an UPPER BOUND (near-duplicate
   flows). Honest discrimination numbers come from the burst-hardened split
   (macro-F1 0.6836), the temporal Friday test (gate AUC 0.8527, recall 0.3457)

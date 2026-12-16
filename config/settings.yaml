@@ -46,6 +46,8 @@ llm:
 
 response:
   backend: simulated               # simulated (demo) | live (real infra)
-  require_approval_for:            # destructive actions need a human gate
-    - host_isolation
-    - firewall_block_source
+  require_approval_for:            # destructive actions need a human gate. The engine
+    - host_isolation               # holds every playbook step flagged destructive even
+    - firewall_block_source        # if it is missing here; names must match playbook
+    - null_route_target            # action names exactly (a typo is logged at startup)
+    - waf_block

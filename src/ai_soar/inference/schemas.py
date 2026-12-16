@@ -71,6 +71,10 @@ class PredictionResponse(BaseModel):
     gate_threshold: float
     model_version: str = Field(default="unknown")
     latency_ms: float = Field(default=0.0)
+    novelty_score: Optional[float] = Field(
+        default=None,
+        description="unfamiliarity score from the novelty guard (None when no guard is loaded)",
+    )
     served_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
@@ -83,3 +87,7 @@ class HealthResponse(BaseModel):
     model_version: str = "unknown"
     gate_threshold: float = 0.5
     auto_response_families: list[str] = Field(default_factory=list)
+    novelty_guard_loaded: bool = Field(
+        default=False,
+        description="False means unfamiliar traffic is NOT being routed to a human",
+    )
